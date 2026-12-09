@@ -875,6 +875,13 @@
     // iOS はキーボードを閉じた後に遅れて位置を戻すことがあるので、少し後にもう一度だけ確かめる
     setTimeout(() => { if (document.body.classList.contains('has-head') && (window.scrollX || window.scrollY)) window.scrollTo(0, 0); }, 300);
   }
+  // 日付の欄（納期・紙入荷日）。iPhone は日付を選んでもカレンダーを開いたままにし、ページ全体のずれも残す。その間は
+  // 入力中なので fixPageShift も手を出さず、保存・やめる以外の所を触ると固まって見えた（2026-12-09 ユーザー指摘「紙の入り日を変えると固まる」）。
+  // 指で操作する端末では、日付を選んだらすぐカレンダーを閉じてずれを戻す（パソコンでは打っている途中で閉じないよう何もしない）
+  function closeOnPick(inp) {
+    if (!window.matchMedia?.('(pointer: coarse)').matches) return;
+    inp.addEventListener('change', () => setTimeout(() => releaseInput(inp.parentNode), 0));
+  }
   // 保存の結果を受注へ入れる。操作を始めたときの受注（o）と、今の一覧にある同じ ID の受注が別のもの（読み直しで置き換わった）なら両方へ
   function patch(o, fn) {
     fn(o);
@@ -1573,7 +1580,8 @@
         if (!/^\d+$/.test(v) || Number(v) <= 0) return sayAt(box, '数量は1以上の整数で入れてください', 'err');
         const cur = Number(o.amount), next = Number(v);
         if (cur === next) return renderSteps();
-        // 大きく変わるときは念のため確認（10倍・10分の1はサーバーが弾く）
+        // 大きく変わるときは念のため確認（10倍・10分の1はサーバーが弾く）。確認の前にキーボードを閉じる（2026-12-09）
+        releaseInput(box);
         if (cur > 0 && (next > cur * 1.5 || next < cur / 1.5) &&
             !confirm(`数量を ${cur.toLocaleString('ja-JP')} → ${next.toLocaleString('ja-JP')} に変えます。よろしいですか？`)) return;
         await runOp(o, async () => {
@@ -1607,6 +1615,7 @@
       const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'amtbtn'; cancel.textContent = 'やめる';
       box.append(inp, save, cancel);
       applyLocks();
+      closeOnPick(inp);
       inp.focus();
       cancel.onclick = () => renderSteps();
       save.onclick = async () => {
@@ -1615,7 +1624,8 @@
         if (next === o.ndate) return renderSteps();
         const [y, m, d] = next.split('-').map(Number);
         const label = `${m}/${d}(${WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]})`;
-        // 過ぎた日にするのは打ち間違いのことが多いので確認する
+        // 過ぎた日にするのは打ち間違いのことが多いので確認する。確認の前にカレンダーを閉じる（2026-12-09）
+        releaseInput(box);
         if (daysFromToday(next) < 0 && !confirm(`納期を過ぎた日（${label}）にします。よろしいですか？`)) return;
         await runOp(o, async () => {
           sayAt(box, '納期を保存しています…');
@@ -1651,10 +1661,12 @@
       box.append(inp, save, cancel);
       if (o.paper) {
         const clear = document.createElement('button'); clear.type = 'button'; clear.className = 'amtbtn'; clear.textContent = '消す'; clear.dataset.w = '1';
-        clear.onclick = () => { if (confirm('紙入荷日を消しますか？')) send(''); };
+        // 確認の前にカレンダーを閉じる（開いたまま確認を出すと、iPhone でページのずれが残る。2026-12-09）
+        clear.onclick = () => { releaseInput(box); if (confirm('紙入荷日を消しますか？')) send(''); };
         box.append(clear);
       }
       applyLocks();
+      closeOnPick(inp);
       inp.focus();
       cancel.onclick = () => renderSteps();
       save.onclick = () => {
@@ -1909,6 +1921,32 @@
   });
   // 開いたままでも3分ごとに読み直す（2026-10-15）。サーバーの20秒の使い回しに乗せるので、何台で開いても Airtable の回数制限にかからない
   setInterval(() => { if (canAutoLoad()) loadView(S.view, false, true); }, 3 * 60 * 1000);
+
+  /* ---------- iPhone で画面が固まる対策（2026-12-04） ---------- */
+  // 作業リスト・品番で探すではページ全体を止めて .wrap だけをスクロールさせている（body.has-head）。iPhone の Safari は
+  // キーボード・カレンダー・選択肢を開くと入力欄を見せるためにページ全体（window）をずらし、閉じた後も戻さないことがある。
+  // ずれたまま残ると、ページ全体はスクロールできない作りなので、タップの位置がずれ・スクロールも効かず、固まって見える
+  // （共有ボタンから入り直すと直る＝そこでページの位置が戻るため。2026-12-04 ユーザー指摘「頻繁に固まる」）。
+  // 2026-11-19 は保存の前後（releaseInput）だけで戻していたので、品番の検索欄・ラベルの入力欄などで打った後は残っていた。
+  // ここでは、入力欄を使っていない間にページ全体がずれていたら、いつでも元に戻す（打っている間は Safari に任せる）
+  const typingNow = () => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
+  function fixPageShift() {
+    if (!document.body.classList.contains('has-head') || typingNow()) return;
+    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+  }
+  const fixPageShiftSoon = () => { setTimeout(fixPageShift, 120); setTimeout(fixPageShift, 450); };
+  document.addEventListener('focusout', fixPageShiftSoon);                       // キーボード・カレンダーを閉じた後
+  window.visualViewport?.addEventListener('resize', fixPageShiftSoon);          // キーボードが引っ込んで画面の高さが戻った後
+  window.addEventListener('scroll', () => { if (!typingNow()) requestAnimationFrame(fixPageShift); }, { passive: true });
+  document.addEventListener('touchend', () => setTimeout(fixPageShift, 60), { passive: true }); // 固まって見えても、触れば戻る
+  // どの合図も来ないまま iOS が遅れてずらすこともあるので、1.5秒ごとにも確かめる（位置を読むだけで軽い。打っている間は触らない。2026-12-09）
+  setInterval(() => { if (!document.hidden) fixPageShift(); }, 1500);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) fixPageShiftSoon(); });
+  // 型を探す・生地を照合から「戻る」で帰ったとき、Safari は前の画面をそのまま戻す（読み込み直さない）。位置を戻し、一覧も読み直す
+  window.addEventListener('pageshow', (e) => {
+    fixPageShiftSoon();
+    if (e.persisted && canAutoLoad()) loadView(S.view, false, true);
+  });
 
   /* ---------- 作業リスト ---------- */
   // 一覧の中身の比較用。画像の URL は取るたびに署名が変わるので、ファイル名だけで比べる
@@ -2331,7 +2369,8 @@
     return null;
   }
   // 「次の作業」（Airtable の数式）の札。待ち（材料・型・キャンセル）は黄、作業待ちは緑、仕上がった後は控えめに
-  const NEXT_KIND = (t) => /^(材料待ち|型待ち|キャンセル中|伝票取消)/.test(t) ? 'wait' : /^(完成|伝票待ち|発行済|完納)/.test(t) ? 'note' : 'ready';
+  // 2026-11-25: 数式の「型待ち」を「型照合待ち」に改名（型が届いていないと読めたため）。旧名も黄のまま残す
+  const NEXT_KIND = (t) => /^(材料待ち|型照合待ち|型待ち|キャンセル中|伝票取消)/.test(t) ? 'wait' : /^(完成|伝票待ち|発行済|完納)/.test(t) ? 'note' : 'ready';
   function nextBadge(o) {
     if (!o.next || o.archived) return null;
     const b = document.createElement('span'); b.className = 'minebadge nextbadge ' + NEXT_KIND(o.next);
@@ -3171,7 +3210,7 @@ ${KC_KIND[kind].ask}
     const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'amtbtn'; cancel.textContent = 'やめる';
     send.disabled = !!st.sending;
     send.onclick = () => lpRequest(o);
-    cancel.onclick = () => { st.open = false; st.f = null; st.retry = ''; renderLabelPrint(o); };
+    cancel.onclick = () => { releaseInput(form); st.open = false; st.f = null; st.retry = ''; renderLabelPrint(o); };
     go.append(send, cancel); form.append(go);
     // スマホで品名などを直すとき、入力欄がキーボードの後ろに隠れて直しにくかった（2026-11-12 ユーザー指摘）。
     // 入力欄を押したら、ラベルの入力欄ぜんぶを見出しのすぐ下まで持ち上げる。キーボードが出て画面が縮んだ後にもう一度合わせる。
@@ -3220,6 +3259,8 @@ ${KC_KIND[kind].ask}
     if (!line1) { st.msg = '品名（1行目）を入れてください'; st.cls = 'err'; return renderLabelPrint(o); }
     if (pack && (!/^\d+$/.test(pack) || Number(pack) <= 0)) { st.msg = '梱包数は1以上の整数で入れてください（空なら品名コード表どおり）'; st.cls = 'err'; return renderLabelPrint(o); }
     if (!f.sheets && lpEstimate(o, pack) > LP_MAX_SHEETS) { st.msg = `目安が${LP_MAX_SHEETS}枚を超えます。枚数を選んでください`; st.cls = 'err'; return renderLabelPrint(o); }
+    // 確認の前にキーボードを閉じる。打っていた入力欄が描き直しで消えると、iPhone でページのずれが残って固まるため（2026-12-04）
+    releaseInput($('labelPrint'));
     if (!st.retry && !confirm(`${line1}${line2 ? '\n' + line2 : ''}
 数量 ${pack || '（品名コード表どおり）'}・${f.sheets ? f.sheets + '枚' : '枚数は自動'}
 

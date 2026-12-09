@@ -1023,6 +1023,44 @@ test('LB1 画面: 品名は # より前を最初の / で2行に分ける。目�
   assert.ok(source.indexOf('id="goBar"') < source.indexOf('id="labelPrint"') && source.indexOf('id="labelPrint"') < source.indexOf('id="koteiCopy"'));
   assert.ok(extract('labelLink').includes("st.open = !st.open; st.msg = ''; renderLabelPrint(o);"));
 });
+// ---- IOS1 iPhone で画面が固まる（ページ全体のずれが残る）対策 2026-12-04 ----
+test('IOS1 入力欄を使っていない間にページ全体がずれていたら戻す。打っている間・has-head でないときは触らない', () => {
+  const src = line(/const typingNow = [^\n]*\n  function fixPageShift\(\) \{[^]*?\n  \}/);
+  let scrolled = null; const body = { cls: new Set(['has-head']) };
+  const ctx = { document: { activeElement: null, body: { classList: { contains: (c) => body.cls.has(c) } } },
+    window: { scrollX: 0, scrollY: 40, scrollTo: (x, y) => { scrolled = [x, y]; } } };
+  vm.runInNewContext(src + '; this.fix = fixPageShift;', ctx);
+  ctx.fix(); assert.deepEqual(scrolled, [0, 0], 'ずれていたら戻す');
+  scrolled = null; ctx.document.activeElement = { tagName: 'INPUT' }; ctx.fix(); assert.equal(scrolled, null, '打っている間は Safari に任せる');
+  ctx.document.activeElement = { tagName: 'BUTTON' }; body.cls.delete('has-head'); ctx.fix(); assert.equal(scrolled, null, 'ページ全体がスクロールする画面（新規入力）では触らない');
+  body.cls.add('has-head'); ctx.window.scrollY = 0; ctx.fix(); assert.equal(scrolled, null, 'ずれていなければ何もしない');
+  for (const s of ["document.addEventListener('focusout', fixPageShiftSoon);", "window.visualViewport?.addEventListener('resize', fixPageShiftSoon);",
+    "window.addEventListener('pageshow', (e) => {", "document.addEventListener('touchend', () => setTimeout(fixPageShift, 60), { passive: true });"]) {
+    assert.ok(source.includes(s), s);
+  }
+  assert.ok(extract('lpRequest').includes("releaseInput($('labelPrint'));"), 'ラベルの確認の前にキーボードを閉じる');
+});
+test('IOS2 日付を選んだらカレンダーを閉じる（指で操作する端末だけ）。確認の前にも閉じ、1.5秒ごとにもずれを確かめる（紙入荷日で固まる件 2026-12-09）', () => {
+  const src = extract('closeOnPick');
+  const mk = (coarse) => {
+    const calls = []; let handler = null;
+    const ctx = { window: { matchMedia: (q) => ({ matches: coarse && q === '(pointer: coarse)' }) },
+      setTimeout: (f) => f(), releaseInput: (w) => calls.push(w) };
+    vm.runInNewContext(src + '; this.f = closeOnPick;', ctx);
+    const box = { id: 'box' };
+    ctx.f({ parentNode: box, addEventListener: (ev, fn) => { if (ev === 'change') handler = fn; } });
+    return { calls, handler, box };
+  };
+  const t = mk(true);
+  assert.ok(t.handler, '指の端末では日付を選んだ（change）ときに閉じる');
+  t.handler(); assert.deepEqual(t.calls, [t.box], 'その日付の欄の箱の中の入力欄だけを閉じる');
+  assert.equal(mk(false).handler, null, 'パソコンでは打っている途中で閉じない');
+  for (const name of ['ndateEditor', 'paperEditor']) assert.ok(extract(name).includes('closeOnPick(inp);\n      inp.focus();'), name);
+  assert.ok(extract('paperEditor').includes("releaseInput(box); if (confirm('紙入荷日を消しますか？')) send('');"), '紙入荷日を消す確認の前');
+  assert.ok(/releaseInput\(box\);\n\s*if \(daysFromToday\(next\) < 0 && !confirm/.test(extract('ndateEditor')), '過ぎた納期にする確認の前');
+  assert.ok(/releaseInput\(box\);\n\s*if \(cur > 0 && /.test(extract('amountEditor')), '数量が大きく変わる確認の前');
+  assert.ok(source.includes('setInterval(() => { if (!document.hidden) fixPageShift(); }, 1500);'), '1.5秒ごとの確かめ');
+});
 // ---- SL1 受領伝票のすぐ発行 2026-11-10（偽の Airtable。本物には繋がない） ----
 const SREC = 'recSLIPISSUE00001', SREQ = 'sl-11111111-2222-3333-4444-555555555555';
 const sorder = (f) => ({ id: SREC, fields: { Book: 'Ta', WorkCord: 3666, ItemName: '検証箱 #o', NAmount: 100, Ndate: '2026-11-10', 進行社外: '受領伝票発行可能', ...f } });
@@ -1946,6 +1984,7 @@ test('FL3 社外の流れは 材料（数式）→ 書類 → 注意。古いシ
   const env3 = {}; vm.createContext(env3);
   vm.runInContext(line(/^  const NEXT_KIND = .*$/m) + '\nglobalThis.NEXT_KIND = NEXT_KIND;', env3);
   assert.equal(env3.NEXT_KIND('材料待ち（手配済み 11/20）'), 'wait');
+  assert.equal(env3.NEXT_KIND('型照合待ち'), 'wait');
   assert.equal(env3.NEXT_KIND('型待ち'), 'wait');
   assert.equal(env3.NEXT_KIND('抜き待ち'), 'ready');
   assert.equal(env3.NEXT_KIND('伝票待ち'), 'note');
