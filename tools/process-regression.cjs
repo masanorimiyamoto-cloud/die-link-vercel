@@ -1347,7 +1347,7 @@ test('SW1 進行社外が空白のシートの要る受注でも、一覧を読�
 });
 
 // ---- WC1 同じ品番の受注をすべて見る（アーカイブ済も含む）2026-11-06（偽の Airtable。本物には繋がない） ----
-test('WC1 同じ品番はアーカイブ済も含めて新しい順に上限まで読み、閉じた受注に印。ふだんの品番で探すはアーカイブ済を外したまま', async () => {
+test('WC1 品番で探す・同じ品番はアーカイブ済も含めて新しい順に上限まで読み、閉じた受注に印。品名で探すも含める（2026-12-10）', async () => {
   process.env.AIRTABLE_PAT = 'TEST_ONLY_NOT_A_TOKEN';
   const calls = []; const prevFetch = global.fetch;
   const rec = (id, f) => ({ id, fields: { Book: 'Ta', WorkCord: 3848, NAmount: 10, ItemName: 'お守', ...f } });
@@ -1369,11 +1369,15 @@ test('WC1 同じ品番はアーカイブ済も含めて新しい順に上限ま�
     assert.deepEqual(j.orders.map(o => [o.id, !!o.archived, !!o.closed]), [['recOPEN000000001', false, false], ['recOLD0000000001', true, true]]);
     j = await (await mod.handleProcess('orders', { book: 'Ta', wc: '3848' }, who)).json();
     u = orderCalls().pop();
-    assert.match(u.searchParams.get('filterByFormula'), /\{アーカイブ済\}!=TRUE\(\)/);
+    assert.equal(u.searchParams.get('filterByFormula'), "AND({Book}='Ta',{WorkCord}=3848)", 'ふだんの品番で探すもアーカイブ済を外さない');
+    assert.deepEqual(j.orders.map(o => !!o.archived), [false, true]);
+    j = await (await mod.handleProcess('items', { k1: 'お守' }, who)).json();
+    u = orderCalls().pop();
+    assert.equal(u.searchParams.get('filterByFormula'), "AND(FIND(LOWER('お守'),LOWER({ItemName}&'')))", '品名で探すもアーカイブ済を外さない');
   } finally { global.fetch = prevFetch; }
   const ui = extract('renderSameWc');
   assert.ok(ui.includes('search({ archived: true })') && ui.includes('setBook(o.book)'), '詳細画面のボタンは Book も揃えてアーカイブ済込みで探す');
-  assert.ok(extract('reloadFind').includes('archived: !!S.findArch'), '読み直しでも同じ条件');
+  assert.ok(!source.includes('ikArch'), '「アーカイブ済も含む」の印は無い（いつも含む）');
 });
 
 // ---- MS1 本人の実績（今日・昨日・今月）2026-11-08（偽の Airtable。本物には繋がない） ----

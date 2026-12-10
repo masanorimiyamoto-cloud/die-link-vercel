@@ -619,7 +619,6 @@
       <input id="ik2" placeholder="キーワード2（任意）" autocomplete="off" aria-label="品名キーワード2" />
       <button class="btn" id="itemBtn" type="button">検索</button>
     </div>
-    <label class="opt"><input type="checkbox" id="ikArch" /> アーカイブ済も含む</label>
     <div class="nav" id="findNav" hidden>
       <button class="btn ghost" id="navPrev" type="button">← 前</button>
       <span class="pos" id="navPos"></span>
@@ -976,7 +975,8 @@
 
   /* ---------- 受注を探す ---------- */
   let findGen = 0;
-  // archived: 詳細画面の「同じ品番の受注をすべて見る」から。アーカイブ済も含め、新しい順に上限まで（2026-11-06）
+  // 2026-12-10 検索はいつもアーカイブ済も含める（ユーザー指定）。サーバーが新しい順に上限まで読み、アーカイブ済は後ろに薄く出す。
+  // archived: 詳細画面の「同じ品番の受注をすべて見る」から。一覧を見るためなので、1件でもカードは開かない（2026-11-06）
   async function search(opt) {
     const archived = !!opt?.archived;
     const book = $('book').value.trim(), wc = $('wc').value.trim();
@@ -984,21 +984,24 @@
     S.findBy = 'wc'; S.findArch = archived; hideToast();
     say($('findMsg'), '探しています…'); $('orders').textContent = ''; $('stepCard').hidden = true; S.sel = null;
     const gen = ++findGen;
-    const j = await api({ action: 'orders', book, wc, archived });
+    const j = await api({ action: 'orders', book, wc });
     if (gen !== findGen || S.mode !== 'find') return;
     if (!j.ok) return say($('findMsg'), j.error || '探せませんでした', 'err');
     S.orders = pinNew(j.orders); S.steps = j.steps; S.rooms = j.rooms || [];
     if (!j.orders.length) return say($('findMsg'), `${book} / ${wc} の受注は見つかりません`, 'err');
     const open = j.orders.filter(o => !o.closed);
+    const arc = j.orders.filter(o => o.archived).length;
     if (archived) {
       // 一覧を見るためのボタンなので、1件だけでもカードは開かない
-      const arc = j.orders.filter(o => o.archived).length;
       say($('findMsg'), `${book} / ${wc} の受注 ${j.orders.length}件（未完了 ${open.length}件・アーカイブ済 ${arc}件）。` +
         (j.more ? `新しい順に${j.orders.length}件で打ち切りました` : '選ぶか、上の ← → で順に見られます'), j.more ? 'warn' : '');
       renderOrders(); updateNav();
       return;
     }
-    say($('findMsg'), open.length > 1 ? `受注が${open.length}件あります。どれか選んでください` : '');
+    const more = j.more ? `（新しい順に${j.orders.length}件で打ち切りました）` : '';
+    say($('findMsg'), open.length > 1 ? `受注が${open.length}件あります。どれか選んでください${arc ? `（下にアーカイブ済 ${arc}件）` : ''}${more}`
+      : !open.length ? `未完了の受注はありません。閉じた受注 ${j.orders.length}件（アーカイブ済 ${arc}件）を出します${more}`
+      : more, j.more ? 'warn' : '');
     renderOrders();
     if (open.length === 1) return selectOrder(open[0].id);
     // QR から（2026-11-08）: 同じ品番が何件もあるときは、最後に見ていた作業リストで自分の工程がまだの受注が1件だけならそれを開く
@@ -1039,19 +1042,20 @@
   // 候補は下に並べ、上の ← → で1件ずつ工程カードを開いて順に見られる
   // keys: 記録の後などに同じ条件で探し直すとき（入力欄が書き換えられていても前の条件で読む）
   async function itemSearch(keys) {
-    const { k1, k2, archived } = keys || { k1: $('ik1').value.trim(), k2: $('ik2').value.trim(), archived: $('ikArch').checked };
+    // 2026-12-10 アーカイブ済もいつも含める（ユーザー指定。「アーカイブ済も含む」の印は外した）
+    const { k1, k2 } = keys || { k1: $('ik1').value.trim(), k2: $('ik2').value.trim() };
     if (!k1 && !k2) return say($('findMsg'), '品名のキーワードを入れてください', 'err');
-    S.findBy = 'item'; S.findKeys = { k1, k2, archived }; hideToast();
+    S.findBy = 'item'; S.findKeys = { k1, k2 }; hideToast();
     $('ik1').blur(); $('ik2').blur(); // スマホのキーボードを閉じて候補を見やすくする
     say($('findMsg'), '探しています…'); $('orders').textContent = ''; $('stepCard').hidden = true; S.sel = null;
     S.orders = []; updateNav();
     const gen = ++findGen;
-    const j = await api({ action: 'items', k1, k2, archived });
+    const j = await api({ action: 'items', k1, k2 });
     if (gen !== findGen || S.mode !== 'find') return;
     if (!j.ok) return say($('findMsg'), j.error || '探せませんでした', 'err');
     S.orders = pinNew(j.orders); S.steps = j.steps; S.rooms = j.rooms || [];
     const words = [k1, k2].filter(Boolean).map(k => `「${k}」`).join('');
-    if (!j.orders.length) { updateNav(); return say($('findMsg'), `品名に${words}を含む受注は見つかりません${archived ? '' : '（アーカイブ済は含めていません）'}`, 'err'); }
+    if (!j.orders.length) { updateNav(); return say($('findMsg'), `品名に${words}を含む受注は見つかりません（アーカイブ済も探しました）`, 'err'); }
     const open = j.orders.filter(o => !o.closed).length;
     say($('findMsg'), `品名に${words}を含む受注が${j.orders.length}件${open !== j.orders.length ? `（未完了${open}件）` : ''}。` +
       (j.more ? `${j.orders.length}件で打ち切りました。キーワードを足して絞ってください` : '選ぶか、上の ← → で順に見られます'), j.more ? 'warn' : '');
@@ -1060,12 +1064,6 @@
   }
   $('itemBtn').onclick = () => { if (!busyNow()) itemSearch(); };
   ['ik1', 'ik2'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter' && !busyNow()) itemSearch(); }));
-  // 切り替えたら、もう探していればすぐ同じキーワードで探し直す。選んだ状態は端末に覚える
-  $('ikArch').checked = store.get('process.itemArch') === '1';
-  $('ikArch').onchange = () => {
-    store.set('process.itemArch', $('ikArch').checked ? '1' : '0');
-    if (S.findBy === 'item' && ($('ik1').value.trim() || $('ik2').value.trim()) && !busyNow()) itemSearch();
-  };
   // 候補を順に送る。まだ選んでいなければ「次」で先頭、「前」で最後を開く
   function stepCandidate(d) {
     if (busyNow()) return;
@@ -2740,7 +2738,7 @@
   async function reloadFind(o) {
     const gen = ++findGen;
     const j = S.findBy === 'item' ? await api({ action: 'items', ...S.findKeys })
-      : await api({ action: 'orders', book: o.book, wc: String(o.wc), archived: !!S.findArch });
+      : await api({ action: 'orders', book: o.book, wc: String(o.wc) });
     if (gen !== findGen || S.mode !== 'find') return false;
     if (!j.ok || !Array.isArray(j.orders)) return false;
     S.orders = pinNew(j.orders); S.steps = j.steps || S.steps; S.rooms = j.rooms || S.rooms;

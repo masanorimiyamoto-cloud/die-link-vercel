@@ -2,8 +2,8 @@
 // 工程完了画面（public/process.html）のサーバー処理。先頭が _ なので単独の関数にはならず、
 // api/airtable-update-progress.js から呼ばれる（Vercel Hobby の関数数を増やさないため）。
 //
-//   action=orders   { book, wc }                 … その品番の受注一覧（2026-11-10 から入口の airtable-update-progress.js でログイン必須）
-//   action=items    { k1, k2, archived }         … ItemName にキーワード（2つまで・両方含む）がある受注の一覧（ログイン必須）。archived でアーカイブ済も含む
+//   action=orders   { book, wc }                 … その品番の受注一覧（2026-11-10 から入口の airtable-update-progress.js でログイン必須）。アーカイブ済も含む
+//   action=items    { k1, k2 }                   … ItemName にキーワード（2つまで・両方含む）がある受注の一覧（ログイン必須）。アーカイブ済も含む
 //   action=view     { view }                     … 作業リスト。Airtable のビューをそのまま読む（ログイン必須）
 //                   絞り込みと並び順はビュー側の設定が効くので、条件を変えたいときは Airtable でビューを直す。
 //   action=complete { id, step, variant, force } … 工程完了を記録（ログイン必須）
@@ -510,23 +510,14 @@ async function orders(body) {
   const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   const n = Number(wc);
   const wcExpr = Number.isFinite(n) ? String(n) : `'${esc(wc)}'`;
-  // archived=true（詳細画面の「同じ品番の受注をすべて見る」2026-11-06）はアーカイブ済も含め、品名で探すと同じく
-  // 納期の新しい順に MAX_ITEMS 件まで読む
-  if (body?.archived) return cappedSearch(`AND({${F.book}}='${esc(book)}',{${F.wc}}=${wcExpr})`);
-  const url = new URL(API);
-  url.searchParams.set('filterByFormula', `AND({${F.book}}='${esc(book)}',{${F.wc}}=${wcExpr},{${F.archived}}!=TRUE())`);
-  url.searchParams.set('pageSize', '50');
-  for (const f of LIST_FIELDS) url.searchParams.append('fields[]', f);
-  const j = await airtable(url);
-  const list = (j.records || []).map(describe).sort((a, b) =>
-    (a.closed - b.closed) || String(a.ndate || '9999').localeCompare(String(b.ndate || '9999')));
-  await attachEstimates(list);
-  return json({ ok: true, orders: list, steps: publicSteps(), rooms: await roomChoices() });
+  // 2026-12-10 検索はいつもアーカイブ済も含める（ユーザー指定）。品名で探すと同じく納期の新しい順に MAX_ITEMS 件まで読み、
+  // アーカイブ済は閉じた受注として後ろに出す。body.archived（詳細画面の「同じ品番の受注をすべて見る」）は画面の出し方だけに使う
+  return cappedSearch(`AND({${F.book}}='${esc(book)}',{${F.wc}}=${wcExpr})`);
 }
 
 // ---- 品名（ItemName）で探す（2026-10-30）----
-// キーワードは2つまで。両方を含む受注を返す（大文字小文字は区別しない）。アーカイブ済は品番で探すと同じく外す。
-// archived=true（画面の「アーカイブ済も含む」）なら外さない。アーカイブ済は閉じた受注として薄く出す。
+// キーワードは2つまで。両方を含む受注を返す（大文字小文字は区別しない）。
+// 2026-12-10 アーカイブ済もいつも含める（ユーザー指定。前は「アーカイブ済も含む」に印を付けたときだけ）。アーカイブ済は閉じた受注として薄く出す。
 // 件数が多いと Airtable の読み取りが重いので MAX_ITEMS で打ち切り、打ち切ったことを画面に伝える。
 // 打ち切るときに新しい受注が残るよう、Airtable からは納期の新しい順に読む
 const MAX_ITEMS = 200;
@@ -599,7 +590,6 @@ async function items(body) {
   const keys = [body?.k1, body?.k2].map(k => String(k ?? '').trim()).filter(Boolean);
   if (!keys.length) return json({ ok: false, error: 'キーワードを入れてください' }, 400);
   const finds = keys.map(k => `FIND(LOWER('${esc(k)}'),LOWER({${F.item}}&''))`);
-  if (!body?.archived) finds.push(`{${F.archived}}!=TRUE()`);
   return cappedSearch(`AND(${finds.join(',')})`);
 }
 
